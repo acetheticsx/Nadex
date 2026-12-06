@@ -1,4 +1,19 @@
 (() => {
+  // Accessible live region for clipboard copy announcements.
+  let statusRegion = document.querySelector('[data-copy-status]');
+  if (!statusRegion) {
+    statusRegion = document.createElement('div');
+    statusRegion.setAttribute('data-copy-status', '');
+    statusRegion.setAttribute('role', 'status');
+    statusRegion.setAttribute('aria-live', 'polite');
+    statusRegion.className = 'sr-only';
+    document.body.appendChild(statusRegion);
+  }
+  const announce = message => {
+    statusRegion.textContent = '';
+    requestAnimationFrame(() => { statusRegion.textContent = message; });
+  };
+
   // Copy Free Fire IDs without navigating away from the page.
   document.querySelectorAll('[data-copy-uid]').forEach(button => {
     const copyGlyph = '<svg class="copy-icon-svg" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><rect x="7" y="3" width="10" height="12" rx="1" stroke="currentColor" stroke-width="1.6"/><path d="M4 7H3v10h10v-1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
@@ -25,14 +40,19 @@
         button.classList.add('is-copied');
         button.innerHTML = '<span>Copied!</span><span aria-hidden="true">✓</span>';
         button.setAttribute('aria-label', 'Free Fire ID copied');
+        announce(`Free Fire ID ${uid} copied`);
         resetTimer = window.setTimeout(() => { if (sequence !== copySequence) return; button.innerHTML = original; button.classList.remove('is-copied'); button.setAttribute('aria-label', `Copy Free Fire ID ${uid}`); }, 1400);
       } catch {
         if (sequence !== copySequence) return;
+        button.classList.remove('is-copied');
         button.innerHTML = '<span>Copy failed</span><span aria-hidden="true">!</span>';
+        button.setAttribute('aria-label', `Failed to copy Free Fire ID ${uid}`);
+        announce('Failed to copy Free Fire ID');
         resetTimer = window.setTimeout(() => { if (sequence !== copySequence) return; button.innerHTML = original; button.classList.remove('is-copied'); button.setAttribute('aria-label', `Copy Free Fire ID ${uid}`); }, 1400);
       }
     });
   });
+
   const toggle = document.querySelector('.menu-toggle');
   const nav = document.querySelector('#primary-nav');
   const year = document.querySelector('#year');
@@ -66,6 +86,7 @@
       surface.style.removeProperty('--pointer-y');
     }, { passive: true });
   });
+
   document.addEventListener('click', event => {
     const target = event.target.closest('a,button,summary,[role="button"]');
     if (!target || reduceMotion) return;
@@ -75,8 +96,8 @@
       window.setTimeout(() => target.classList.remove('interaction-pulse'), 260);
     });
   });
+
   const header = document.querySelector('.site-header');
-  // Keep anchor destinations clear of the sticky header, including mobile browser viewports.
   document.querySelectorAll('main section[id], #top').forEach(section => {
     section.style.scrollMarginTop = 'calc(var(--site-header-height, 78px) + 16px)';
   });
@@ -85,9 +106,11 @@
   };
   syncHeaderHeight();
   window.addEventListener('resize', syncHeaderHeight, { passive: true });
-  // Native anchor scrolling plus a sticky-header offset and sensible focus management.
+
+  // Native anchor scrolling plus a sticky-header offset; preserve modified/non-primary clicks.
   document.querySelectorAll('a[href^="#"]').forEach(link => {
     link.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       const href = link.getAttribute('href');
       if (!href || href === '#') return;
       let target;
@@ -104,41 +127,51 @@
   });
   if (year) year.textContent = String(new Date().getFullYear());
 
-  // The app bar reacts to scroll and exposes a lightweight reading-progress line.
+  // Cached scroll & parallax targets in a single rAF pass (reads batched before writes).
+  const heroMark = document.querySelector('.hero-mark');
+  const hero = document.querySelector('.hero');
+  const artFrame = document.querySelector('.art-frame');
+  const parallaxTargets = reduceMotion
+    ? []
+    : [...document.querySelectorAll('.hero-art,.section-heading,.feature-card,.rules-layout > div,.rules-list li,.requirement-item,.join-layout > div,.contact-list a')]
+        .map(element => ({ element, strength: element.matches('.hero-art,.section-heading') ? 15 : 8 }));
+
   let scrollFrame = 0;
-  const scrollMotion = () => {
+  const runScrollFrame = () => {
     scrollFrame = 0;
     const doc = document.documentElement;
-    const maxScroll = Math.max(1, doc.scrollHeight - window.innerHeight);
+    const viewport = window.innerHeight || 1;
+    const maxScroll = Math.max(1, doc.scrollHeight - viewport);
     const y = Math.max(0, window.scrollY || doc.scrollTop || 0);
+    const heroHeight = hero ? hero.offsetHeight : 0;
+    const parallaxMeasurements = parallaxTargets.map(item => ({
+      item,
+      rect: item.element.getBoundingClientRect()
+    }));
+
     if (header) {
       header.classList.toggle('is-scrolled', y > 18);
       header.style.setProperty('--scroll-progress', `${Math.min(100, y / maxScroll * 100)}%`);
     }
     if (reduceMotion) return;
-    const heroMark = document.querySelector('.hero-mark');
-    const hero = document.querySelector('.hero');
     if (heroMark && hero) {
-      const range = Math.max(1, hero.offsetHeight * .9);
+      const range = Math.max(1, heroHeight * .9);
       const progress = Math.max(0, Math.min(1, y / range));
       heroMark.style.setProperty('--hero-scale', (1.055 - progress * .12).toFixed(3));
-      const frame = document.querySelector('.art-frame');
-      if (frame) frame.style.setProperty('--frame-scale', (1 + progress * .06).toFixed(3));
+      if (artFrame) artFrame.style.setProperty('--frame-scale', (1 + progress * .06).toFixed(3));
     }
-    document.querySelectorAll('.feature-card').forEach(card => {
-      const rect = card.getBoundingClientRect();
-      const center = rect.top + rect.height / 2;
-      const distance = Math.min(1, Math.abs(center - window.innerHeight * .52) / (window.innerHeight * .85));
-      const scale = .975 + (1 - distance) * .035;
-      card.style.setProperty('--scroll-zoom', scale.toFixed(3));
+    parallaxMeasurements.forEach(({ item, rect }) => {
+      if (rect.bottom < -100 || rect.top > viewport + 100) return;
+      const centerOffset = (rect.top + rect.height / 2 - viewport / 2) / viewport;
+      item.element.style.setProperty('--parallax-y', `${Math.max(-item.strength, Math.min(item.strength, centerOffset * -item.strength))}px`);
     });
   };
-  const scheduleScrollMotion = () => {
-    if (!scrollFrame) scrollFrame = requestAnimationFrame(scrollMotion);
+  const scheduleScrollFrame = () => {
+    if (!scrollFrame) scrollFrame = requestAnimationFrame(runScrollFrame);
   };
-  window.addEventListener('scroll', scheduleScrollMotion, { passive: true });
-  window.addEventListener('resize', scheduleScrollMotion, { passive: true });
-  scrollMotion();
+  window.addEventListener('scroll', scheduleScrollFrame, { passive: true });
+  window.addEventListener('resize', scheduleScrollFrame, { passive: true });
+  runScrollFrame();
 
   const closeMenu = () => {
     if (!toggle || !nav) return;
@@ -178,25 +211,57 @@
     element.style.setProperty('--reveal-delay', `${Math.min(Math.max(0, siblings.indexOf(element)) * 75, 300)}ms`);
   });
 
+  // Animate a decorative aria-hidden clone while keeping the real authored text intact for AT, find-in-page, and copy/paste.
   const scrambleNodes = element => {
     if (element.dataset.scrambleDone || element.dataset.scrambling) return;
-    if (!element.matches('h1,h2,h3,.eyebrow,.card-meta,.requirement-value,.contact-role')) return;
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    if (!element.matches('.eyebrow,.card-meta,.requirement-value,.contact-role')) return;
+    const originalHTML = element.innerHTML;
+    const plainText = element.textContent.replace(/\s+/g, ' ').trim();
+    if (!plainText) return;
+    element.dataset.scrambling = 'true';
+    const sr = document.createElement('span');
+    sr.className = 'sr-only';
+    sr.textContent = plainText;
+    const visual = document.createElement('span');
+    visual.setAttribute('aria-hidden', 'true');
+    visual.innerHTML = originalHTML;
+    element.textContent = '';
+    element.append(sr, visual);
+
+    const walker = document.createTreeWalker(visual, NodeFilter.SHOW_TEXT);
     const nodes = [];
     while (walker.nextNode()) {
       const node = walker.currentNode;
       if (node.nodeValue.trim()) nodes.push({ node, final: node.nodeValue });
     }
-    if (!nodes.length) return;
-    element.dataset.scrambling = 'true';
+    if (!nodes.length) {
+      element.innerHTML = originalHTML;
+      delete element.dataset.scrambling;
+      element.dataset.scrambleDone = 'true';
+      return;
+    }
     const glyphs = 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789/+-';
     const length = nodes.reduce((sum, item) => sum + item.final.length, 0);
     const start = performance.now();
     const duration = Math.min(780, 340 + length * 5);
+    let rafId = 0;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      element.innerHTML = originalHTML;
+      delete element.dataset.scrambling;
+      element.dataset.scrambleDone = 'true';
+      document.removeEventListener('visibilitychange', onVis);
+    };
+    const onVis = () => { if (document.hidden) finish(); };
+    document.addEventListener('visibilitychange', onVis);
     const paint = now => {
+      if (finished) return;
       const progress = Math.min(1, (now - start) / duration);
       let position = 0;
-      nodes.forEach(({node, final}) => {
+      nodes.forEach(({ node, final }) => {
         let output = '';
         for (let i = 0; i < final.length; i++, position++) {
           const char = final[i];
@@ -205,10 +270,10 @@
         }
         node.nodeValue = output;
       });
-      if (progress < 1) requestAnimationFrame(paint);
-      else { nodes.forEach(({node, final}) => node.nodeValue = final); delete element.dataset.scrambling; element.dataset.scrambleDone = 'true'; }
+      if (progress < 1) rafId = requestAnimationFrame(paint);
+      else finish();
     };
-    requestAnimationFrame(paint);
+    rafId = requestAnimationFrame(paint);
   };
 
   requestAnimationFrame(() => document.documentElement.classList.add('motion-ready'));
@@ -217,26 +282,8 @@
     const element = entry.target;
     element.classList.add('is-visible');
     scrambleNodes(element);
-    element.querySelectorAll('h1,h2,h3,.eyebrow,.card-meta,.requirement-value,.contact-role').forEach(scrambleNodes);
+    element.querySelectorAll('.eyebrow,.card-meta,.requirement-value,.contact-role').forEach(scrambleNodes);
     observer.unobserve(element);
   }), { threshold: 0.12, rootMargin: '0px 0px -42px 0px' });
   targets.forEach(element => observer.observe(element));
-
-  const parallaxTargets = [...document.querySelectorAll('.hero-art,.section-heading,.feature-card,.rules-layout > div,.rules-list li,.requirement-item,.join-layout > div,.contact-list a')];
-  let frame = 0;
-  const updateParallax = () => {
-    frame = 0;
-    const viewport = window.innerHeight || 1;
-    parallaxTargets.forEach(element => {
-      const rect = element.getBoundingClientRect();
-      if (rect.bottom < -100 || rect.top > viewport + 100) return;
-      const centerOffset = (rect.top + rect.height / 2 - viewport / 2) / viewport;
-      const strength = element.matches('.hero-art,.section-heading') ? 15 : 8;
-      element.style.setProperty('--parallax-y', `${Math.max(-strength, Math.min(strength, centerOffset * -strength))}px`);
-    });
-  };
-  const scheduleParallax = () => { if (!frame) frame = requestAnimationFrame(updateParallax); };
-  window.addEventListener('scroll', scheduleParallax, { passive: true });
-  window.addEventListener('resize', scheduleParallax, { passive: true });
-  scheduleParallax();
 })();

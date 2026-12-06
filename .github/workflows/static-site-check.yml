@@ -7,12 +7,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Validate manifest, icons, sitemap, robots, and local assets
+      - name: Validate manifest, icons, sitemap, robots, canonical, and local assets
         run: |
           python - <<'PY'
           from html.parser import HTMLParser
           from pathlib import Path
-          import json, struct, xml.etree.ElementTree as ET
+          from urllib.parse import urlparse
+          import json, re, struct, xml.etree.ElementTree as ET
 
           root = Path('.')
           manifest = json.loads((root / 'site.webmanifest').read_text(encoding='utf-8'))
@@ -28,18 +29,59 @@ jobs:
               width, height = struct.unpack('>II', data[16:24])
               expected = tuple(map(int, icon['sizes'].split('x')))
               assert (width, height) == expected, f"{path}: expected {expected}, got {(width, height)}"
+
           sitemap = ET.parse(root / 'sitemap.xml').getroot()
           assert sitemap.tag.endswith('urlset'), 'invalid sitemap root'
-          assert 'Sitemap:' in (root / 'robots.txt').read_text(encoding='utf-8'), 'robots.txt must reference sitemap'
+          locs = [el.text.strip() for el in sitemap.iter() if el.tag.endswith('loc') and el.text]
+          assert locs, 'sitemap.xml must contain at least one <loc>'
+          sitemap_hosts = {urlparse(u).netloc for u in locs}
+          assert len(sitemap_hosts) == 1 and next(iter(sitemap_hosts)), f"inconsistent sitemap hosts: {sitemap_hosts}"
+          sitemap_host = next(iter(sitemap_hosts))
+
+          robots_text = (root / 'robots.txt').read_text(encoding='utf-8')
+          robots_sitemaps = re.findall(r'(?im)^Sitemap:\s*(\S+)', robots_text)
+          assert robots_sitemaps, 'robots.txt must reference sitemap'
+          robots_host = urlparse(robots_sitemaps[0]).netloc
+          assert robots_host == sitemap_host, f"robots.txt Sitemap host ({robots_host}) != sitemap.xml host ({sitemap_host})"
+
           class Refs(HTMLParser):
-              def __init__(self): super().__init__(); self.refs = []
+              def __init__(self):
+                  super().__init__()
+                  self.refs = []
+                  self.canonical = None
               def handle_starttag(self, tag, attrs):
+                  attr_map = dict(attrs)
+                  if tag == 'link' and attr_map.get('rel') == 'canonical' and attr_map.get('href'):
+                      self.canonical = attr_map['href']
                   for key, value in attrs:
-                      if key in ('href', 'src') and value: self.refs.append(value)
-          parser = Refs(); parser.feed((root / 'index.html').read_text(encoding='utf-8'))
+                      if key in ('href', 'src') and value:
+                          self.refs.append(value)
+
+          parser = Refs()
+          parser.feed((root / 'index.html').read_text(encoding='utf-8'))
+          assert parser.canonical, 'index.html missing canonical link'
+          canonical_host = urlparse(parser.canonical).netloc
+          assert canonical_host == sitemap_host, f"canonical host ({canonical_host}) != sitemap host ({sitemap_host})"
+
+          skip_schemes = ('http://', 'https://', '//', 'mailto:', 'tel:', 'data:', 'javascript:', '#')
           for ref in parser.refs:
-              if ref.startswith('/') and not ref.startswith('//'):
+              if ref.startswith(skip_schemes):
+                  continue
+              local = ref.split('?', 1)[0].split('#', 1)[0].lstrip('/')
+              if local:
+                  assert (root / local).exists(), f"local asset missing: {ref}"
+
+          css_refs = 0
+          for css_file in root.glob('*.css'):
+              text = css_file.read_text(encoding='utf-8')
+              for match in re.findall(r'url\(([^)]+)\)', text):
+                  ref = match.strip().strip('"\'')
+                  if not ref or ref.startswith(skip_schemes):
+                      continue
+                  css_refs += 1
                   local = ref.split('?', 1)[0].split('#', 1)[0].lstrip('/')
-                  if local: assert (root / local).exists(), f"local asset missing: {ref}"
-          print(f'Validated {len(icons)} icons and {len(parser.refs)} HTML references.')
+                  if local:
+                      assert (root / local).exists(), f"CSS local asset missing in {css_file.name}: {ref}"
+
+          print(f'Validated {len(icons)} icons, {len(parser.refs)} HTML refs, {css_refs} CSS refs, and host consistency ({canonical_host}).')
           PY

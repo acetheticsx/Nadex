@@ -18,7 +18,7 @@ The deployed stylesheet loads GFF from https://typace.ace-base.cc/fonts/GFF.ttf 
 
 ## Design tokens
 
-Colors, spacing, typography, motion, and layout tokens are defined in `styles.css` under `:root`. The default palette is Void `#0B0B0D`, Carbon `#151518`, Titanium `#D8D8D8`, FF Ember `#FF6A00`, and Glory Gold `#F5AD28`. Gradients and blur effects are intentionally avoided.
+Colors, spacing, typography, motion, and layout tokens are defined in `styles.css` under `:root`. The default palette is Void `#000000`, Carbon `#0B0B0D`, Titanium `#D8D8D8`, FF Ember `#FF6A00`, and Glory Gold `#FFB400`. Gradients and blur effects are intentionally avoided.
 
 ## SEO / AEO / GEO
 
